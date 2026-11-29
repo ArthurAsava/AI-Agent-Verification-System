@@ -298,5 +298,6 @@ async def test_authorized_download_uses_stored_path(
     audit_mock.assert_called_once_with(
         USER_ID,
         document,
+        "kyc_document_downloaded",
     )
 

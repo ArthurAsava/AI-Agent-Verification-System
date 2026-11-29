@@ -14,6 +14,11 @@ const CATEGORY_DETAILS: Record<
   AdminAgentCategory,
   { title: string; description: string }
 > = {
+  all: {
+    title: "All submitted profiles",
+    description:
+      "Every Verity profile that has submitted personal details, across all current verification statuses.",
+  },
   waiting: {
     title: "Agents waiting for review",
     description:
@@ -32,20 +37,7 @@ const CATEGORY_DETAILS: Record<
 };
 
 function isAgentCategory(value: string): value is AdminAgentCategory {
-  return value === "waiting" || value === "approved" || value === "rejected";
-}
-
-function formatDate(value: string | null) {
-  if (!value) return "Not provided";
-
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-
-  return new Intl.DateTimeFormat("en", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(date);
+  return value === "all" || value === "waiting" || value === "approved" || value === "rejected";
 }
 
 function formatDateTime(value: string) {
@@ -149,7 +141,11 @@ export default function AgentCategoryClient({ category }: { category: string }) 
         {!query.isLoading && !errorMessage && agents.length > 0 && (
           <section className="workspace-stack" aria-label={details.title}>
             {agents.map((agent) => (
-              <article className="app-panel" key={agent.id}>
+              <Link
+                className="app-panel block transition hover:border-violet-400 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-400"
+                href={`/admin/agent-profiles/${encodeURIComponent(agent.id)}`}
+                key={agent.id}
+              >
                 <div className="profile-summary__heading">
                   <div>
                     <p className="app-eyebrow">{statusLabel(agent.status)}</p>
@@ -160,15 +156,10 @@ export default function AgentCategoryClient({ category }: { category: string }) 
                   <p className="status-message">Updated {formatDateTime(agent.updated_at)}</p>
                 </div>
 
-                <dl className="profile-details-grid">
-                  <div><dt>Date of birth</dt><dd>{formatDate(agent.date_of_birth)}</dd></div>
-                  <div><dt>Sex</dt><dd>{agent.avatar_variant ? agent.avatar_variant[0].toUpperCase() + agent.avatar_variant.slice(1) : "Not provided"}</dd></div>
-                  <div><dt>Primary residence</dt><dd>{agent.primary_residence ?? "Not provided"}</dd></div>
-                  <div><dt>Nationality</dt><dd>{agent.nationality ?? "Not provided"}</dd></div>
-                  <div><dt>Phone</dt><dd>{agent.phone_number ?? "Not provided"}</dd></div>
-                  <div><dt>Profile reference</dt><dd>{agent.id}</dd></div>
-                </dl>
-              </article>
+                <p className="mt-5 text-sm font-semibold text-violet-700">
+                  View profile details →
+                </p>
+              </Link>
             ))}
           </section>
         )}

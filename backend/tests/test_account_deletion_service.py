@@ -8,10 +8,10 @@ import pytest
 from app.core.auth import CurrentUser
 from app.services import account_deletion_service as deletion_service
 from app.services.account_deletion_service import (
-    AccountDeletionForbiddenError,
     AccountDeletionPasswordError,
     AccountDeletionStorageError,
     delete_own_account,
+    is_self_service_deletion_eligible,
     verify_account_password,
 )
 from app.services.storage_service import StorageOperationError
@@ -135,8 +135,6 @@ async def test_deletion_removes_private_files_then_account_records(
                 storage_path="agent-a/document-b/selfie.jpg",
             ),
         ),
-        # Both reviewer eligibility checks return no staff record.
-        reviewer_values=(None, None),
     )
     storage = FakeStorage()
 
@@ -191,24 +189,38 @@ async def test_deletion_rolls_back_when_a_private_file_cannot_be_removed(
     assert "DELETE FROM auth.sessions" in db.executed[0][0]
 
 
+def test_reviewer_accounts_are_eligible_for_self_service_deletion(user):
+    class DatabaseMustNotBeRead:
+        pass
+
+    assert is_self_service_deletion_eligible(
+        DatabaseMustNotBeRead(),
+        user.id,
+    )
+
+
 @pytest.mark.asyncio
-async def test_reviewer_account_is_not_eligible_for_self_service_deletion(
+async def test_administrator_account_can_delete_with_password_confirmation(
     user,
     password_verified,
 ):
-    db = FakeDb(reviewer_values=(user.id,))
+    db = FakeDb()
     storage = FakeStorage()
 
-    with pytest.raises(AccountDeletionForbiddenError):
-        await delete_own_account(
-            db=db,
-            storage=storage,
-            user=user,
-            password="correct-password",
-        )
+    await delete_own_account(
+        db=db,
+        storage=storage,
+        user=user,
+        password="correct-password",
+    )
 
     assert storage.deleted == []
-    assert db.rolled_back is True
+    assert db.committed is True
+    assert db.rolled_back is False
+    executed_sql = "\n".join(statement for statement, _ in db.executed)
+    assert "UPDATE verification_cases" in executed_sql
+    assert "DELETE FROM auth.sessions" in executed_sql
+    assert "DELETE FROM auth.users" in executed_sql
 
 
 @pytest.mark.asyncio

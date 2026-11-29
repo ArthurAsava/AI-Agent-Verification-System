@@ -140,8 +140,58 @@ async def test_session_uses_hosted_flow_without_local_biometric_media(monkeypatc
     assert captured["check"].result_data["didit"]["provider_user_id"] == (
         f"salesmesh-{agent_id.hex}"
     )
+    assert check.result_data["didit"]["verification_url"] == (
+        "https://verify.didit.me/en/session/token"
+    )
     assert "selfie_content" not in captured["check"].result_data["didit"]
     assert check.status == CheckStatus.NEEDS_REVIEW
+
+
+@pytest.mark.asyncio
+async def test_session_resumes_the_users_own_unfinished_hosted_flow(monkeypatch):
+    agent_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    check = SimpleNamespace(
+        id=uuid.uuid4(),
+        agent_id=agent_id,
+        status=CheckStatus.NEEDS_REVIEW,
+        result_data={
+            "didit": {
+                "submission_status": "session_created",
+                "session_id": "session-123",
+                "verification_url": "https://verify.didit.me/en/session/token",
+            }
+        },
+    )
+    agent = SimpleNamespace(id=agent_id, user_id=user_id)
+    db = MagicMock()
+    db.execute.side_effect = [
+        scalar_result(agent),
+        rows_result(["national_id_front", "national_id_back"]),
+        scalar_result(SimpleNamespace(id=uuid.uuid4())),
+        scalar_result(check),
+    ]
+    monkeypatch.setattr(service, "get_didit_config", configured_didit)
+
+    async def should_not_create_a_second_session(**kwargs):
+        raise AssertionError("an unfinished hosted flow must be resumed")
+
+    monkeypatch.setattr(
+        service,
+        "_create_didit_session_request",
+        should_not_create_a_second_session,
+    )
+
+    result = await start_didit_session(
+        db=db,
+        user_id=user_id,
+        biometric_consent=True,
+    )
+
+    assert result.status == "resumed"
+    assert result.session_id == "session-123"
+    assert result.verification_url == "https://verify.didit.me/en/session/token"
+    db.commit.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -416,4 +466,5 @@ def test_agent_kyc_status_excludes_session_identifier_and_provider_payload():
     assert status is not None
     assert status.provider_status == "Approved"
     assert status.actions == {"liveness": "Approved"}
+    assert status.can_resume is False
     assert "provider-session" not in str(status)

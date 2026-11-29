@@ -13,6 +13,12 @@ import {
   registerAgent,
   updateMyAgentProfile,
 } from "@/lib/agent-api";
+import { getDiditKycStatus, listKycDocuments } from "@/lib/kyc-api";
+import {
+  getRegistrationProgress,
+  profileNeedsIdentityDetails,
+  type RegistrationProgress,
+} from "@/lib/registration-progress";
 import { createClient } from "@/lib/supabase/client";
 
 type ProfileForm = Omit<AgentRegistration, "avatar_variant"> & {
@@ -46,17 +52,6 @@ function ageFromDateOfBirth(value: string): string {
   return age >= 0 ? `${age} years old` : "Enter a past date.";
 }
 
-function profileNeedsIdentityDetails(profile: AgentProfile): boolean {
-  return !(
-    profile.first_name &&
-    profile.last_name &&
-    profile.date_of_birth &&
-    profile.primary_residence &&
-    profile.nationality &&
-    profile.avatar_variant
-  );
-}
-
 function formFromProfile(profile: AgentProfile): ProfileForm {
   return {
     first_name: profile.first_name,
@@ -82,39 +77,10 @@ function formatDate(value: string | null): string {
   }).format(date);
 }
 
-function statusCopy(status: string): string {
-  switch (status) {
-    case "under_review":
-      return "Your profile is being reviewed. We will update your status when the verification team has completed its assessment.";
-    case "approved":
-      return "Your profile has been approved.";
-    case "rejected":
-      return "Your profile was rejected. Review the feedback from Verity before submitting again.";
-    case "suspended":
-      return "Your profile is currently unavailable. Please contact support.";
-    default:
-      return "Your identity details are ready. Continue to documents when you are ready.";
-  }
-}
-
-function statusHeading(status: string): string {
-  switch (status) {
-    case "under_review":
-      return "Your profile is being reviewed.";
-    case "approved":
-      return "Your profile has been approved.";
-    case "rejected":
-      return "Your profile was rejected.";
-    case "suspended":
-      return "Your profile is unavailable.";
-    default:
-      return "Your profile is ready.";
-  }
-}
-
 export default function DashboardPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<AgentProfile | null>(null);
+  const [progress, setProgress] = useState<RegistrationProgress | null>(null);
   const [form, setForm] = useState<ProfileForm>(EMPTY_PROFILE);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -140,11 +106,28 @@ export default function DashboardPage() {
 
         setProfile(agent);
         setForm(formFromProfile(agent));
+
+        const terminalStatus = ["approved", "rejected", "suspended"].includes(
+          agent.status,
+        );
+        if (profileNeedsIdentityDetails(agent) || terminalStatus) {
+          setProgress(getRegistrationProgress(agent, [], null));
+          return;
+        }
+
+        const [documents, diditCheck] = await Promise.all([
+          listKycDocuments(),
+          getDiditKycStatus(),
+        ]);
+        if (!active) return;
+
+        setProgress(getRegistrationProgress(agent, documents, diditCheck));
       } catch (error) {
         if (!active) return;
 
         if (error instanceof AgentApiError && error.status === 404) {
           setProfile(null);
+          setProgress(null);
           setForm(EMPTY_PROFILE);
         } else if (error instanceof AgentApiError && error.status === 401) {
           router.replace("/login");
@@ -197,6 +180,7 @@ export default function DashboardPage() {
 
       setProfile(saved);
       setForm(formFromProfile(saved));
+      setProgress(getRegistrationProgress(saved, [], null));
       setEditingProfile(false);
       setMessage("Your details have been saved.");
     } catch (error) {
@@ -366,19 +350,19 @@ export default function DashboardPage() {
               </dl>
             </section>
 
-            <section className="app-panel" aria-labelledby="profile-status-heading">
-              <p className="app-eyebrow">Profile status</p>
-              <h2 id="profile-status-heading">
-                {statusHeading(profile.status)}
-              </h2>
-              <p>{statusCopy(profile.status)}</p>
+            {progress && (
+              <section className="app-panel" aria-labelledby="profile-status-heading">
+                <p className="app-eyebrow">{progress.eyebrow}</p>
+                <h2 id="profile-status-heading">{progress.title}</h2>
+                <p>{progress.description}</p>
 
-              {profile.status === "pending" && (
-                <Link className="button button--gold" href="/documents">
-                  Continue to documents <span aria-hidden="true">→</span>
-                </Link>
-              )}
-            </section>
+                {progress.href && progress.actionLabel && (
+                  <Link className="button button--gold" href={progress.href}>
+                    {progress.actionLabel}
+                  </Link>
+                )}
+              </section>
+            )}
           </>
         )}
       </div>

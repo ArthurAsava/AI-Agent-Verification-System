@@ -1,4 +1,5 @@
 
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -30,6 +31,7 @@ def make_db(agent_exists=True, document_exists=True):
             id=AGENT_ID,
             first_name="John",
             last_name="Mwangi",
+            date_of_birth=date(1990, 1, 2),
         )
         if agent_exists else None
     )
@@ -96,6 +98,7 @@ def test_workflow_saves_verification(
 
     assert result.check_id == CHECK_ID
     mock_pipeline.assert_called_once()
+    assert mock_pipeline.call_args.kwargs["agent_reference"].date_of_birth == "1990-01-02"
     mock_save.assert_called_once()
 
 

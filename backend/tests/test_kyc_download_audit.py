@@ -65,6 +65,7 @@ async def test_successful_download_records_audit(
         audit.assert_called_once_with(
             user_id,
             sample_document,
+            "kyc_document_downloaded",
         )
 
 

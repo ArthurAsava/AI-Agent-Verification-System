@@ -25,6 +25,7 @@ def test_dashboard_summary_contains_only_aggregate_counts():
         scalar_result(7),
         scalar_result(8),
         scalar_result(9),
+        scalar_result(10),
     ]
 
     summary = module.get_admin_dashboard_summary(db)
@@ -37,6 +38,7 @@ def test_dashboard_summary_contains_only_aggregate_counts():
     assert summary.waiting_agents == 7
     assert summary.approved_agents == 8
     assert summary.rejected_agents == 9
+    assert summary.total_agents == 10
 
 
 def test_list_agents_by_category_includes_pending_and_under_review():

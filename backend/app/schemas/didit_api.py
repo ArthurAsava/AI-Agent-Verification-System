@@ -30,6 +30,7 @@ class DiditKycStatus(BaseModel):
     check_status: str
     provider_status: str | None = None
     is_final: bool | None = None
+    can_resume: bool = False
     actions: dict[str, str]
     synced_at: datetime | None = None
 

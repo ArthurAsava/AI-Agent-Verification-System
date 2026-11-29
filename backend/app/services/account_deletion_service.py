@@ -1,4 +1,4 @@
-"""Secure, self-service deletion of a regular user's Verity account."""
+"""Secure, self-service deletion of a signed-in Verity account."""
 
 from __future__ import annotations
 
@@ -8,13 +8,12 @@ import json
 from dataclasses import dataclass
 
 import httpx
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.auth import CurrentUser
 from app.core.config import get_settings
 from app.models.entities import Agent, AuditLog, KYCDocument
-from app.models.reviewer import Reviewer
 from app.models.verification_case import VerificationCase
 from app.services.storage_service import (
     StorageOperationError,
@@ -27,7 +26,7 @@ class AccountDeletionError(RuntimeError):
 
 
 class AccountDeletionForbiddenError(AccountDeletionError):
-    """The account has a staff/reviewer role and cannot self-delete."""
+    """The account cannot be deleted under a server-side safety policy."""
 
 
 class AccountDeletionPasswordError(AccountDeletionError):
@@ -59,15 +58,19 @@ class AccountDeletionPlan:
 
 
 def is_self_service_deletion_eligible(
-    db: Session,
+    _db: Session,
     user_id: uuid.UUID,
 ) -> bool:
-    """Reviewer/staff accounts must be removed through an administrator."""
+    """All authenticated accounts may request deletion with their password.
 
-    reviewer = db.scalar(
-        select(Reviewer.user_id).where(Reviewer.user_id == user_id)
-    )
-    return reviewer is None
+    The deletion operation still authenticates the password against Supabase
+    Auth and binds that response to ``user_id`` before any destructive work.
+    Role membership is deleted with the Auth identity by its database foreign
+    key, so administrators are handled as safely as regular users.
+    """
+
+    del user_id
+    return True
 
 
 async def verify_account_password(
@@ -186,11 +189,6 @@ def _build_deletion_plan(
 ) -> AccountDeletionPlan:
     """Lock the user's profile and collect only its server-recorded objects."""
 
-    if not is_self_service_deletion_eligible(db, user_id):
-        raise AccountDeletionForbiddenError(
-            "Reviewer accounts cannot be deleted from this page."
-        )
-
     agent = db.scalar(
         select(Agent)
         .where(Agent.user_id == user_id)
@@ -221,7 +219,7 @@ async def delete_own_account(
     user: CurrentUser,
     password: str,
 ) -> None:
-    """Remove the current regular user's private files, data and Auth user.
+    """Remove the current user's private files, data and Auth user.
 
     Password confirmation occurs before obtaining the deletion plan. Storage
     is removed first so database records never claim a deleted account while
@@ -256,12 +254,13 @@ async def delete_own_account(
         ) from exc
 
     try:
-        # Check a second time in the same transaction before destructive work.
-        # This also prevents a reviewer role from being added concurrently.
-        if not is_self_service_deletion_eligible(db, user.id):
-            raise AccountDeletionForbiddenError(
-                "Reviewer accounts cannot be deleted from this page."
-            )
+        # Preserve the other agents' review results but break their remaining
+        # link to a departing reviewer account.
+        db.execute(
+            update(VerificationCase)
+            .where(VerificationCase.reviewer_user_id == user.id)
+            .values(reviewer_user_id=None)
+        )
 
         if plan.agent_id is not None:
             # Verification cases reference the document and profile without

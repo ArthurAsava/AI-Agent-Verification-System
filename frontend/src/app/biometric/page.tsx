@@ -7,12 +7,17 @@ import { useRouter } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import BiometricSelfieCapture from "@/components/BiometricSelfieCapture";
 import { AgentApiError, getMyAgentProfile } from "@/lib/agent-api";
-import { hasCompleteDocumentSet, listKycDocuments } from "@/lib/kyc-api";
+import {
+  getDiditKycStatus,
+  hasCompleteDocumentSet,
+  listKycDocuments,
+} from "@/lib/kyc-api";
 import { createClient } from "@/lib/supabase/client";
 
 export default function BiometricPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
+  const [resumeAvailable, setResumeAvailable] = useState(false);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -29,19 +34,32 @@ export default function BiometricPage() {
       }
 
       try {
-        const [profile, documents] = await Promise.all([
+        const [profile, documents, diditCheck] = await Promise.all([
           getMyAgentProfile(),
           listKycDocuments(),
+          getDiditKycStatus(),
         ]);
         if (!active) return;
 
         if (
-          profile.status !== "under_review" ||
+          !["under_review", "pending"].includes(profile.status) ||
           !hasCompleteDocumentSet(documents)
         ) {
+          router.replace("/dashboard");
+          return;
+        }
+
+        if (profile.status !== "under_review") {
           router.replace("/documents");
           return;
         }
+
+        if (diditCheck?.is_final) {
+          router.replace("/dashboard");
+          return;
+        }
+
+        setResumeAvailable(Boolean(diditCheck?.can_resume));
       } catch (error) {
         if (!active) return;
         if (error instanceof AgentApiError && error.status === 404) {
@@ -89,7 +107,10 @@ export default function BiometricPage() {
           </section>
         ) : (
           <section className="app-panel">
-            <BiometricSelfieCapture diditOnly />
+            <BiometricSelfieCapture
+              diditOnly
+              resumeAvailable={resumeAvailable}
+            />
           </section>
         )}
       </div>

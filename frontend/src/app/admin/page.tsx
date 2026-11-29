@@ -45,6 +45,12 @@ const SUMMARY_CARDS = [
 
 const AGENT_CATEGORY_CARDS = [
   {
+    key: "total_agents",
+    label: "All submitted profiles",
+    description: "Every agent who has submitted their personal profile details",
+    href: "/admin/agents/all",
+  },
+  {
     key: "waiting_agents",
     label: "Waiting for review",
     description: "Profiles still being prepared or awaiting a staff decision",
@@ -230,7 +236,7 @@ export default function AdministratorDashboard() {
                 Open a category to review the profile information for every
                 agent in that part of the workflow.
               </p>
-              <div className="grid gap-4 sm:grid-cols-3" style={{ marginTop: "1.5rem" }}>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" style={{ marginTop: "1.5rem" }}>
                 {AGENT_CATEGORY_CARDS.map((category) => (
                   <Link
                     key={category.key}

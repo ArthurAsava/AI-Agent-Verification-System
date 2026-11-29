@@ -19,6 +19,7 @@ from app.services.verification.identity_extractor import (
 )
 from app.services.verification.identity_matcher import (
     AgentIdentityReference,
+    FieldMatchResult,
     MatchStatus,
     match_agent_identity,
 )
@@ -36,6 +37,7 @@ class VerificationPipelineResult:
     quality_score: int
     quality_status: str
     match_status: MatchStatus
+    field_matches: tuple[FieldMatchResult, ...] = ()
     document_sex: str | None = None
 
 
@@ -150,6 +152,9 @@ def analyze_kyc_document(
         quality_score=quality_result.score,
         quality_status=quality_result.status,
         match_status=match_result.overall_status,
+        # Field statuses contain only comparison outcomes and are kept
+        # transient. They never include extracted identity values.
+        field_matches=tuple(match_result.fields),
         # This value is intentionally transient. It is converted to the small
         # display enum only for the server-side verification case.
         document_sex=identity_result.sex,

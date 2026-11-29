@@ -8,7 +8,6 @@ import AppHeader from "@/components/AppHeader";
 import { useAuthSession } from "@/components/AuthSessionProvider";
 import {
   deleteMyAccount,
-  getAccountDeletionEligibility,
   getMyAccountSessions,
   type AccountSession,
   SessionApiError,
@@ -39,7 +38,6 @@ export default function SecurityPage() {
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [message, setMessage] = useState("");
   const [revokingOthers, setRevokingOthers] = useState(false);
-  const [canDeleteAccount, setCanDeleteAccount] = useState(false);
   const [deletionFormOpen, setDeletionFormOpen] = useState(false);
   const [deletionPassword, setDeletionPassword] = useState("");
   const [showDeletionPassword, setShowDeletionPassword] = useState(false);
@@ -59,10 +57,9 @@ export default function SecurityPage() {
       setLoadingSessions(true);
       setMessage("");
 
-      const [sessionsResult, eligibilityResult] = await Promise.allSettled([
-        getMyAccountSessions(),
-        getAccountDeletionEligibility(),
-      ]);
+      const sessionsResult = await getMyAccountSessions()
+        .then((value) => ({ status: "fulfilled" as const, value }))
+        .catch((reason: unknown) => ({ status: "rejected" as const, reason }));
 
       if (!active) return;
 
@@ -81,17 +78,6 @@ export default function SecurityPage() {
             ? error.message
             : "We could not load your account sessions.",
         );
-      }
-
-      if (eligibilityResult.status === "fulfilled") {
-        setCanDeleteAccount(eligibilityResult.value.eligible);
-      } else {
-        const error = eligibilityResult.reason;
-
-        if (error instanceof SessionApiError && error.status === 401) {
-          router.replace("/login");
-          return;
-        }
       }
 
       if (active) setLoadingSessions(false);
@@ -273,88 +259,86 @@ export default function SecurityPage() {
           </Link>
         </section>
 
-        {canDeleteAccount && (
-          <section
-            className="app-panel security-delete-account"
-            aria-labelledby="delete-account-heading"
-          >
-            <p className="app-eyebrow">Danger zone</p>
-            <h2 id="delete-account-heading">Delete your account</h2>
-            <p>
-              This permanently removes your Verity profile, verification
-              records, uploaded identity documents, and active sessions. This
-              action cannot be undone.
-            </p>
+        <section
+          className="app-panel security-delete-account"
+          aria-labelledby="delete-account-heading"
+        >
+          <p className="app-eyebrow">Danger zone</p>
+          <h2 id="delete-account-heading">Delete your account</h2>
+          <p>
+            This permanently removes your Verity profile, verification
+            records, uploaded identity documents, and active sessions. This
+            action cannot be undone.
+          </p>
 
-            {!deletionFormOpen ? (
-              <button
-                className="button button--danger"
-                type="button"
-                onClick={() => {
-                  setDeletionError("");
-                  setDeletionFormOpen(true);
-                }}
-              >
-                Delete account
-              </button>
-            ) : (
-              <form className="security-delete-form" onSubmit={deleteAccount}>
-                <label htmlFor="delete-account-password">
-                  Confirm with your password
-                  <span className="password-input">
-                    <input
-                      id="delete-account-password"
-                      type={showDeletionPassword ? "text" : "password"}
-                      value={deletionPassword}
-                      onChange={(event) => setDeletionPassword(event.target.value)}
-                      autoComplete="current-password"
-                      disabled={deletingAccount}
-                      required
-                    />
-                    <button
-                      className="password-input__toggle"
-                      type="button"
-                      onClick={() => setShowDeletionPassword((visible) => !visible)}
-                      disabled={deletingAccount}
-                      aria-label={showDeletionPassword ? "Hide password" : "Show password"}
-                    >
-                      {showDeletionPassword ? "Hide" : "Show"}
-                    </button>
-                  </span>
-                </label>
-
-                {deletionError && (
-                  <p className="security-delete-error" role="alert">
-                    {deletionError}
-                  </p>
-                )}
-
-                <div className="security-delete-form__actions">
-                  <button
-                    className="button button--danger"
-                    type="submit"
+          {!deletionFormOpen ? (
+            <button
+              className="button button--danger"
+              type="button"
+              onClick={() => {
+                setDeletionError("");
+                setDeletionFormOpen(true);
+              }}
+            >
+              Delete account
+            </button>
+          ) : (
+            <form className="security-delete-form" onSubmit={deleteAccount}>
+              <label htmlFor="delete-account-password">
+                Confirm with your password
+                <span className="password-input">
+                  <input
+                    id="delete-account-password"
+                    type={showDeletionPassword ? "text" : "password"}
+                    value={deletionPassword}
+                    onChange={(event) => setDeletionPassword(event.target.value)}
+                    autoComplete="current-password"
                     disabled={deletingAccount}
-                  >
-                    {deletingAccount ? "Deleting account…" : "Permanently delete account"}
-                  </button>
+                    required
+                  />
                   <button
-                    className="button button--dark"
+                    className="password-input__toggle"
                     type="button"
+                    onClick={() => setShowDeletionPassword((visible) => !visible)}
                     disabled={deletingAccount}
-                    onClick={() => {
-                      setDeletionFormOpen(false);
-                      setDeletionPassword("");
-                      setShowDeletionPassword(false);
-                      setDeletionError("");
-                    }}
+                    aria-label={showDeletionPassword ? "Hide password" : "Show password"}
                   >
-                    Cancel
+                    {showDeletionPassword ? "Hide" : "Show"}
                   </button>
-                </div>
-              </form>
-            )}
-          </section>
-        )}
+                </span>
+              </label>
+
+              {deletionError && (
+                <p className="security-delete-error" role="alert">
+                  {deletionError}
+                </p>
+              )}
+
+              <div className="security-delete-form__actions">
+                <button
+                  className="button button--danger"
+                  type="submit"
+                  disabled={deletingAccount}
+                >
+                  {deletingAccount ? "Deleting account…" : "Permanently delete account"}
+                </button>
+                <button
+                  className="button button--dark"
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => {
+                    setDeletionFormOpen(false);
+                    setDeletionPassword("");
+                    setShowDeletionPassword(false);
+                    setDeletionError("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
       </div>
     </main>
   );

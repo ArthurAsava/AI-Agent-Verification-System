@@ -289,3 +289,4 @@ def test_live_administration_summary_and_active_admin(db):
     assert summary.new_cases_last_24_hours >= 0
     assert summary.agents_under_review >= 0
     assert summary.active_reviewers >= 1
+    assert summary.total_agents >= 1

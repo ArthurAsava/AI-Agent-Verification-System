@@ -61,9 +61,11 @@ export interface AdminDashboardSummary {
   waiting_agents: number;
   approved_agents: number;
   rejected_agents: number;
+  total_agents: number;
 }
 
 export type AdminAgentCategory =
+  | "all"
   | "waiting"
   | "approved"
   | "rejected";
@@ -81,6 +83,39 @@ export interface AdminAgentRecord {
   status: "pending" | "under_review" | "approved" | "rejected" | "suspended";
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminDocument {
+  id: string;
+  document_type: string;
+  original_filename: string | null;
+  can_compare: boolean;
+  matching: Record<string, "match" | "mismatch" | "unknown">;
+  checked_at: string | null;
+}
+
+export interface AdminIdentityFieldComparison {
+  field_name: "full_name" | "date_of_birth" | "sex";
+  status: "match" | "mismatch" | "unavailable";
+  message: string;
+}
+
+export interface AdminDocumentIdentityReport {
+  document_id: string;
+  document_type: string;
+  status:
+    | "match"
+    | "mismatch"
+    | "incomplete"
+    | "not_applicable"
+    | "analysis_failed";
+  comparisons: AdminIdentityFieldComparison[];
+  warnings: string[];
+}
+
+export interface AdminAgentIdentityReport {
+  status: "match" | "mismatch" | "needs_review" | "unavailable";
+  documents: AdminDocumentIdentityReport[];
 }
 
 export interface AdminAgentListResponse {

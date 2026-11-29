@@ -20,10 +20,12 @@ function errorMessage(error: unknown): string {
 
 type BiometricSelfieCaptureProps = {
   diditOnly?: boolean;
+  resumeAvailable?: boolean;
 };
 
 export default function BiometricSelfieCapture({
   diditOnly = false,
+  resumeAvailable = false,
 }: BiometricSelfieCaptureProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -202,7 +204,11 @@ export default function BiometricSelfieCapture({
         disabled={!diditConsent || cameraActive || capturing || startingDidit}
         onClick={() => void beginDiditVerification()}
       >
-        {startingDidit ? "Opening Didit..." : "Start Didit verification"}
+        {startingDidit
+          ? "Opening Didit..."
+          : resumeAvailable
+            ? "Resume Didit verification"
+            : "Start Didit verification"}
       </button>
 
       {!diditOnly && !cameraActive ? (

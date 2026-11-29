@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const scriptSources = ["'self'", "'unsafe-inline'"];
 const connectSources = ["'self'", "https:"];
 const localApiOrigins = ["http://127.0.0.1:8000", "http://localhost:8000"];
+const backendApiOrigin = (
+  process.env.BACKEND_API_ORIGIN ?? "http://127.0.0.1:8000"
+).replace(/\/$/, "");
 const apiRunsLocally =
   process.env.NEXT_PUBLIC_API_URL?.startsWith("http://127.0.0.1:") ||
   process.env.NEXT_PUBLIC_API_URL?.startsWith("http://localhost:");
@@ -52,6 +55,16 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
   cacheComponents: true,
   partialPrefetching: true,
+  async rewrites() {
+    return {
+      beforeFiles: [
+        {
+          source: "/api/backend/:path*",
+          destination: `${backendApiOrigin}/:path*`,
+        },
+      ],
+    };
+  },
   async headers() {
     return [
       {

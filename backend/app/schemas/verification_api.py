@@ -93,6 +93,47 @@ class AdminDashboardSummaryResponse(BaseModel):
     waiting_agents: int = Field(ge=0)
     approved_agents: int = Field(ge=0)
     rejected_agents: int = Field(ge=0)
+    total_agents: int = Field(ge=0)
+
+
+class AdminDocumentResponse(BaseModel):
+    id: UUID
+    document_type: str
+    original_filename: str | None
+    can_compare: bool
+    matching: dict[str, Literal["match", "mismatch", "unknown"]]
+    checked_at: datetime | None
+
+
+class AdminIdentityFieldComparisonResponse(BaseModel):
+    """A comparison outcome that does not expose either source value."""
+
+    field_name: Literal["full_name", "date_of_birth", "sex"]
+    status: Literal["match", "mismatch", "unavailable"]
+    message: str
+
+
+class AdminDocumentIdentityReportResponse(BaseModel):
+    document_id: UUID
+    document_type: str
+    status: Literal[
+        "match",
+        "mismatch",
+        "incomplete",
+        "not_applicable",
+        "analysis_failed",
+    ]
+    comparisons: list[AdminIdentityFieldComparisonResponse] = Field(
+        default_factory=list
+    )
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AdminAgentIdentityReportResponse(BaseModel):
+    status: Literal["match", "mismatch", "needs_review", "unavailable"]
+    documents: list[AdminDocumentIdentityReportResponse] = Field(
+        default_factory=list
+    )
 
 
 class AdminAgentRecordResponse(BaseModel):
@@ -111,7 +152,7 @@ class AdminAgentRecordResponse(BaseModel):
 
 
 class AdminAgentListResponse(BaseModel):
-    category: Literal["waiting", "approved", "rejected"]
+    category: Literal["all", "waiting", "approved", "rejected"]
     agents: list[AdminAgentRecordResponse]
 
 

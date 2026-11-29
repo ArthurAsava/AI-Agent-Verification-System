@@ -4,19 +4,24 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.auth import CurrentUser, get_current_user
+from app.core.config import get_settings
 from app.core.database import get_db
 
-from app.models.entities import Agent, FraudAssessment
+from app.models.entities import Agent, FraudAssessment, KYCDocument, VerificationCheck
 from app.models.verification_case import VerificationCase
 
 from app.schemas.verification_api import (
+    AdminAgentIdentityReportResponse,
     AdminAgentListResponse,
     AdminAgentRecordResponse,
+    AdminDocumentIdentityReportResponse,
+    AdminDocumentResponse,
     AgentVerificationResponse,
     AdminDashboardSummaryResponse,
     ReviewQueueResponse,
@@ -39,12 +44,20 @@ from app.services.verification.reviewer_service import (
     VerificationDecisionValidationError,
     VerificationDecisionPersistenceError,
 )
-from app.core.reviewer_auth import require_admin, require_reviewer
+from app.core.reviewer_auth import (
+    has_active_administrator_access,
+    require_admin,
+    require_reviewer,
+)
 from app.services.kyc_retrieval_service import (
+    DocumentInfo,
     DocumentNotFoundError,
     DocumentRetrievalError,
+    document_info_from_record,
+    retrieve_private_document,
 )
 from app.services.storage_service import (
+    StorageOperationError,
     SupabaseStorageService,
     get_storage_service,
 )
@@ -63,24 +76,78 @@ from app.services.verification.persistence import (
     VerificationPersistenceError,
 )
 from app.services.verification.submission_service import (
+    ANALYZABLE_DOCUMENT_TYPES,
     VerificationDocumentNotFoundError,
     submit_document_for_verification,
+)
+from app.services.verification.workflow import run_document_verification
+from app.services.verification.identity_matcher import AgentIdentityReference
+from app.services.verification.admin_identity_report_service import (
+    AdminIdentityReportError,
+    build_document_identity_report,
+    overall_report_status,
 )
 from app.services.verification.admin_service import (
     AgentCategoryValidationError,
     ReviewerAccessValidationError,
     ReviewerAccountNotFoundError,
     VerificationAdministrationError,
+    get_administrator_agent,
     get_admin_dashboard_summary,
+    list_administrator_agent_documents,
     list_agents_by_category,
     list_reviewer_access,
     update_reviewer_access,
+)
+from app.services.supabase_data_service import (
+    SupabaseDataService,
+    SupabaseDataServiceError,
 )
 
 router = APIRouter(
     prefix="/verification",
     tags=["Verification"],
 )
+
+
+def _administrator_data_api() -> SupabaseDataService | None:
+    if not get_settings().USE_SUPABASE_DATA_API:
+        return None
+    try:
+        return SupabaseDataService()
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
+
+def _require_administrator(
+    *,
+    user: CurrentUser,
+    db: Session,
+    data_api: SupabaseDataService | None,
+) -> UUID:
+    """Authorise an administrator without trusting browser-provided roles."""
+
+    try:
+        is_administrator = (
+            data_api.has_active_administrator_access(user.id)
+            if data_api
+            else has_active_administrator_access(db, user.id)
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator permissions are temporarily unavailable.",
+        ) from exc
+
+    if not is_administrator:
+        raise HTTPException(
+            status_code=403,
+            detail="Active administrator permission required.",
+        )
+    return user.id
 
 
 # Authentication helpers
@@ -390,19 +457,68 @@ def decide_verification_case(
     response_model=AdminDashboardSummaryResponse,
 )
 def get_administrator_summary(
+    user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
-    administrator_id: UUID = Depends(require_admin),
 ):
-    summary = get_admin_dashboard_summary(db)
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    if data_api:
+        try:
+            summary = data_api.get_administrator_dashboard_summary()
+        except SupabaseDataServiceError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Administrator data is temporarily unavailable.",
+            ) from exc
+    else:
+        summary = get_admin_dashboard_summary(db)
+
     return AdminDashboardSummaryResponse(
-        awaiting_review_cases=summary.awaiting_review_cases,
-        elevated_risk_cases=summary.elevated_risk_cases,
-        new_cases_last_24_hours=summary.new_cases_last_24_hours,
-        agents_under_review=summary.agents_under_review,
-        active_reviewers=summary.active_reviewers,
-        waiting_agents=summary.waiting_agents,
-        approved_agents=summary.approved_agents,
-        rejected_agents=summary.rejected_agents,
+        awaiting_review_cases=(
+            summary["awaiting_review_cases"]
+            if data_api
+            else summary.awaiting_review_cases
+        ),
+        elevated_risk_cases=(
+            summary["elevated_risk_cases"]
+            if data_api
+            else summary.elevated_risk_cases
+        ),
+        new_cases_last_24_hours=(
+            summary["new_cases_last_24_hours"]
+            if data_api
+            else summary.new_cases_last_24_hours
+        ),
+        agents_under_review=(
+            summary["agents_under_review"]
+            if data_api
+            else summary.agents_under_review
+        ),
+        active_reviewers=(
+            summary["active_reviewers"]
+            if data_api
+            else summary.active_reviewers
+        ),
+        waiting_agents=(
+            summary["waiting_agents"]
+            if data_api
+            else summary.waiting_agents
+        ),
+        approved_agents=(
+            summary["approved_agents"]
+            if data_api
+            else summary.approved_agents
+        ),
+        rejected_agents=(
+            summary["rejected_agents"]
+            if data_api
+            else summary.rejected_agents
+        ),
+        total_agents=(
+            summary["total_agents"]
+            if data_api
+            else summary.total_agents
+        ),
     )
 
 
@@ -412,32 +528,63 @@ def get_administrator_summary(
 )
 def get_administrator_agents_by_category(
     category: str,
+    user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
-    administrator_id: UUID = Depends(require_admin),
 ):
     """Return agent profile details for one protected admin category."""
 
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
     try:
-        agents = list_agents_by_category(db, category)
-    except AgentCategoryValidationError as exc:
+        agents = (
+            data_api.list_administrator_agents(category)
+            if data_api
+            else list_agents_by_category(db, category)
+        )
+    except (AgentCategoryValidationError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="Agent category not found.") from exc
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
 
     return AdminAgentListResponse(
         category=category,
         agents=[
             AdminAgentRecordResponse(
-                id=agent.id,
-                user_id=agent.user_id,
-                first_name=agent.first_name,
-                last_name=agent.last_name,
-                phone_number=agent.phone_number,
-                date_of_birth=agent.date_of_birth,
-                primary_residence=agent.primary_residence,
-                nationality=agent.nationality,
-                avatar_variant=agent.avatar_variant,
-                status=agent.status.value,
-                created_at=agent.created_at,
-                updated_at=agent.updated_at,
+                id=agent["id"] if data_api else agent.id,
+                user_id=agent["user_id"] if data_api else agent.user_id,
+                first_name=(
+                    agent["first_name"] if data_api else agent.first_name
+                ),
+                last_name=(agent["last_name"] if data_api else agent.last_name),
+                phone_number=(
+                    agent["phone_number"] if data_api else agent.phone_number
+                ),
+                date_of_birth=(
+                    agent["date_of_birth"] if data_api else agent.date_of_birth
+                ),
+                primary_residence=(
+                    agent["primary_residence"]
+                    if data_api
+                    else agent.primary_residence
+                ),
+                nationality=(
+                    agent["nationality"] if data_api else agent.nationality
+                ),
+                avatar_variant=(
+                    agent["avatar_variant"] if data_api else agent.avatar_variant
+                ),
+                status=(
+                    agent["status"] if data_api else agent.status.value
+                ),
+                created_at=(
+                    agent["created_at"] if data_api else agent.created_at
+                ),
+                updated_at=(
+                    agent["updated_at"] if data_api else agent.updated_at
+                ),
             )
             for agent in agents
         ],
@@ -445,21 +592,490 @@ def get_administrator_agents_by_category(
 
 
 @router.get(
+    "/admin/agent-profiles/{agent_id}",
+    response_model=AdminAgentRecordResponse,
+)
+def get_administrator_agent_profile(
+    agent_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return one profile to an active administrator only."""
+
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    try:
+        agent = (
+            data_api.get_administrator_agent(agent_id)
+            if data_api
+            else get_administrator_agent(db, agent_id)
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found.")
+
+    return AdminAgentRecordResponse(
+        id=agent["id"] if data_api else agent.id,
+        user_id=agent["user_id"] if data_api else agent.user_id,
+        first_name=agent["first_name"] if data_api else agent.first_name,
+        last_name=agent["last_name"] if data_api else agent.last_name,
+        phone_number=(
+            agent["phone_number"] if data_api else agent.phone_number
+        ),
+        date_of_birth=(
+            agent["date_of_birth"] if data_api else agent.date_of_birth
+        ),
+        primary_residence=(
+            agent["primary_residence"] if data_api else agent.primary_residence
+        ),
+        nationality=(agent["nationality"] if data_api else agent.nationality),
+        avatar_variant=(
+            agent["avatar_variant"] if data_api else agent.avatar_variant
+        ),
+        status=agent["status"] if data_api else agent.status.value,
+        created_at=agent["created_at"] if data_api else agent.created_at,
+        updated_at=agent["updated_at"] if data_api else agent.updated_at,
+    )
+
+
+def _admin_record_value(record: Any, field_name: str, *, data_api: bool) -> Any:
+    """Read an administrator-owned record from either database adapter."""
+
+    return record[field_name] if data_api else getattr(record, field_name)
+
+
+@router.get(
+    "/admin/agent-profiles/{agent_id}/identity-report",
+    response_model=AdminAgentIdentityReportResponse,
+)
+async def get_administrator_agent_identity_report(
+    agent_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: SupabaseStorageService = Depends(get_storage_service),
+):
+    """Compare private identity evidence with an agent's submitted details.
+
+    The comparison runs on demand and returns only outcomes. Extracted OCR text
+    and document identity values are neither returned nor persisted.
+    """
+
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    try:
+        agent = (
+            data_api.get_administrator_agent(agent_id)
+            if data_api
+            else get_administrator_agent(db, agent_id)
+        )
+        documents = (
+            data_api.list_administrator_agent_documents(agent_id)
+            if data_api
+            else list_administrator_agent_documents(db, agent_id)
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found.")
+
+    date_of_birth = _admin_record_value(
+        agent,
+        "date_of_birth",
+        data_api=bool(data_api),
+    )
+    agent_reference = AgentIdentityReference(
+        first_name=_admin_record_value(
+            agent,
+            "first_name",
+            data_api=bool(data_api),
+        ),
+        last_name=_admin_record_value(
+            agent,
+            "last_name",
+            data_api=bool(data_api),
+        ),
+        date_of_birth=(
+            date_of_birth.isoformat()
+            if hasattr(date_of_birth, "isoformat")
+            else str(date_of_birth)
+            if date_of_birth
+            else None
+        ),
+    )
+    avatar_variant = _admin_record_value(
+        agent,
+        "avatar_variant",
+        data_api=bool(data_api),
+    )
+    if hasattr(avatar_variant, "value"):
+        avatar_variant = avatar_variant.value
+
+    reports = []
+    for document in documents:
+        document_id = UUID(
+            str(
+                _admin_record_value(
+                    document,
+                    "id",
+                    data_api=bool(data_api),
+                )
+            )
+        )
+        document_type = _admin_record_value(
+            document,
+            "document_type",
+            data_api=bool(data_api),
+        )
+        mime_type = _admin_record_value(
+            document,
+            "mime_type",
+            data_api=bool(data_api),
+        )
+        checksum = _admin_record_value(
+            document,
+            "sha256_checksum",
+            data_api=bool(data_api),
+        )
+
+        if document_type not in ANALYZABLE_DOCUMENT_TYPES:
+            report = build_document_identity_report(
+                document_id=document_id,
+                document_type=document_type,
+                mime_type=mime_type,
+                sha256_checksum=checksum,
+                content=b"",
+                agent_reference=agent_reference,
+                dashboard_avatar_variant=avatar_variant,
+            )
+        else:
+            storage_path = _admin_record_value(
+                document,
+                "storage_path",
+                data_api=bool(data_api),
+            )
+            storage_bucket = _admin_record_value(
+                document,
+                "storage_bucket",
+                data_api=bool(data_api),
+            )
+            try:
+                if storage_bucket != storage.bucket:
+                    raise ValueError("Unexpected document storage bucket.")
+                content = await storage.download(
+                    storage_path,
+                    bucket=storage_bucket,
+                )
+                report = await run_in_threadpool(
+                    build_document_identity_report,
+                    document_id=document_id,
+                    document_type=document_type,
+                    mime_type=mime_type,
+                    sha256_checksum=checksum,
+                    content=content,
+                    agent_reference=agent_reference,
+                    dashboard_avatar_variant=avatar_variant,
+                )
+            except (
+                AdminIdentityReportError,
+                StorageOperationError,
+                ValueError,
+            ):
+                reports.append(
+                    AdminDocumentIdentityReportResponse(
+                        document_id=document_id,
+                        document_type=document_type,
+                        status="analysis_failed",
+                        warnings=[
+                            "This document could not be analysed at this time."
+                        ],
+                    )
+                )
+                continue
+
+        reports.append(
+            AdminDocumentIdentityReportResponse(
+                document_id=report.document_id,
+                document_type=report.document_type,
+                status=report.status,
+                comparisons=[
+                    {
+                        "field_name": comparison.field_name,
+                        "status": comparison.status,
+                        "message": comparison.message,
+                    }
+                    for comparison in report.comparisons
+                ],
+                warnings=list(report.warnings),
+            )
+        )
+
+    return AdminAgentIdentityReportResponse(
+        status=overall_report_status(reports),
+        documents=reports,
+    )
+
+
+@router.get(
+    "/admin/agent-profiles/{agent_id}/documents",
+    response_model=list[AdminDocumentResponse],
+)
+def list_administrator_agent_documents(
+    agent_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    try:
+        documents = (
+            data_api.list_administrator_agent_documents(agent_id)
+            if data_api
+            else db.scalars(
+                select(KYCDocument)
+                .where(KYCDocument.agent_id == agent_id)
+                .order_by(KYCDocument.document_type, KYCDocument.id)
+            ).all()
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
+    latest_checks = {}
+    if not data_api:
+        checks = db.scalars(
+            select(VerificationCheck)
+            .where(
+                VerificationCheck.agent_id == agent_id,
+                VerificationCheck.check_type == "document_analysis",
+            )
+            .order_by(
+                VerificationCheck.created_at.desc(),
+                VerificationCheck.id.desc(),
+            )
+        )
+        for check in checks:
+            latest_checks.setdefault(check.result_data.get("document_id"), check)
+
+    result = []
+    for document in documents:
+        document_id = _admin_record_value(
+            document,
+            "id",
+            data_api=bool(data_api),
+        )
+        check = latest_checks.get(str(document_id))
+        matching = check.result_data.get("matching", {}) if check else {}
+        result.append(
+            AdminDocumentResponse(
+                id=document_id,
+                document_type=_admin_record_value(
+                    document,
+                    "document_type",
+                    data_api=bool(data_api),
+                ),
+                original_filename=_admin_record_value(
+                    document,
+                    "original_filename",
+                    data_api=bool(data_api),
+                ),
+                can_compare=(
+                    _admin_record_value(
+                        document,
+                        "document_type",
+                        data_api=bool(data_api),
+                    )
+                    in ANALYZABLE_DOCUMENT_TYPES
+                ),
+                matching=matching,
+                checked_at=check.created_at if check and matching else None,
+            )
+        )
+    return result
+
+
+async def _administrator_document_content(
+    agent_id: UUID,
+    document_id: UUID,
+    user: CurrentUser,
+    db: Session,
+    storage: SupabaseStorageService,
+    *,
+    for_comparison: bool = False,
+):
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    try:
+        document = (
+            data_api.get_administrator_agent_document(
+                agent_id=agent_id,
+                document_id=document_id,
+            )
+            if data_api
+            else db.scalar(
+                select(KYCDocument).where(
+                    KYCDocument.id == document_id,
+                    KYCDocument.agent_id == agent_id,
+                )
+            )
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    document_type = _admin_record_value(
+        document,
+        "document_type",
+        data_api=bool(data_api),
+    )
+    if for_comparison and document_type not in ANALYZABLE_DOCUMENT_TYPES:
+        raise HTTPException(status_code=422, detail="Unsupported document type for comparison.")
+
+    if data_api:
+        info = DocumentInfo(
+            id=UUID(str(document["id"])),
+            agent_id=UUID(str(document["agent_id"])),
+            document_type=document_type,
+            original_filename=document["original_filename"] or "",
+            mime_type=document["mime_type"] or "application/octet-stream",
+            file_size_bytes=document["file_size_bytes"] or 0,
+            status=document["status"],
+            storage_path=document["storage_path"],
+            storage_bucket=document["storage_bucket"],
+            sha256_checksum=document["sha256_checksum"],
+        )
+        try:
+            if info.storage_bucket != storage.bucket:
+                raise ValueError("Unexpected document storage bucket.")
+            return info, await storage.download(
+                info.storage_path,
+                bucket=info.storage_bucket,
+            )
+        except (StorageOperationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Document is temporarily unavailable.",
+            ) from exc
+
+    info = document_info_from_record(document)
+    try:
+        content = await retrieve_private_document(
+            user.id,
+            info,
+            storage,
+            audit_action=(
+                "kyc_document_accessed_for_comparison"
+                if for_comparison
+                else "kyc_document_downloaded"
+            ),
+        )
+        return info, content
+    except DocumentRetrievalError as exc:
+        raise HTTPException(status_code=503, detail="Document is temporarily unavailable.") from exc
+
+
+@router.get("/admin/agent-profiles/{agent_id}/documents/{document_id}/download")
+async def download_administrator_agent_document(
+    agent_id: UUID,
+    document_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: SupabaseStorageService = Depends(get_storage_service),
+):
+    document, content = await _administrator_document_content(
+        agent_id, document_id, user, db, storage
+    )
+    return Response(
+        content=content,
+        media_type=document.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="kyc-document-{document.id}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/admin/agent-profiles/{agent_id}/documents/{document_id}/compare", status_code=204)
+async def compare_administrator_agent_document(
+    agent_id: UUID,
+    document_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: SupabaseStorageService = Depends(get_storage_service),
+):
+    _, content = await _administrator_document_content(
+        agent_id, document_id, user, db, storage, for_comparison=True
+    )
+    try:
+        await run_in_threadpool(
+            run_document_verification,
+            db=db,
+            agent_id=agent_id,
+            document_id=document_id,
+            document_bytes=content,
+            actor_user_id=user.id,
+        )
+    except (
+        DocumentIntegrityError, DocumentProcessingError, OCRProcessingError,
+        IdentityExtractionError, VerificationIntegrityError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail="Could not compare this document.") from exc
+    except VerificationPersistenceError as exc:
+        raise HTTPException(status_code=503, detail="Could not save the document comparison.") from exc
+
+
+@router.get(
     "/admin/reviewers",
     response_model=ReviewerAccessListResponse,
 )
 def get_administrator_reviewers(
+    user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
-    administrator_id: UUID = Depends(require_admin),
 ):
-    reviewers = list_reviewer_access(db)
+    data_api = _administrator_data_api()
+    _require_administrator(user=user, db=db, data_api=data_api)
+    try:
+        reviewers = (
+            data_api.list_administrator_reviewers()
+            if data_api
+            else list_reviewer_access(db)
+        )
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Administrator data is temporarily unavailable.",
+        ) from exc
+
     return ReviewerAccessListResponse(
         reviewers=[
             ReviewerAccessEntry(
-                user_id=reviewer.user_id,
-                is_active=reviewer.is_active,
-                is_admin=reviewer.is_admin,
-                created_at=reviewer.created_at,
+                user_id=(
+                    reviewer["user_id"] if data_api else reviewer.user_id
+                ),
+                is_active=(
+                    reviewer["is_active"] if data_api else reviewer.is_active
+                ),
+                is_admin=(
+                    reviewer["is_admin"] if data_api else reviewer.is_admin
+                ),
+                created_at=(
+                    reviewer["created_at"] if data_api else reviewer.created_at
+                ),
             )
             for reviewer in reviewers
         ]

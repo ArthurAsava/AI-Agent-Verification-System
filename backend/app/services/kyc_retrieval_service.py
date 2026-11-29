@@ -38,14 +38,12 @@ class DocumentInfo:
     sha256_checksum: str | None = None
 
 
-def _to_info(document: KYCDocument) -> DocumentInfo:
+def document_info_from_record(document: KYCDocument) -> DocumentInfo:
     status_value = (
         document.status.value
         if hasattr(document.status, "value")
         else str(document.status)
     )
-    sha256_checksum=document.sha256_checksum,
-
     return DocumentInfo(
         id=document.id,
         agent_id=document.agent_id,
@@ -81,7 +79,7 @@ def _list_documents_sync(user_id: uuid.UUID) -> list[DocumentInfo]:
             .order_by(KYCDocument.id.desc())
         ).scalars().all()
 
-        return [_to_info(document) for document in documents]
+        return [document_info_from_record(document) for document in documents]
 
 
 def _get_document_sync(
@@ -101,7 +99,7 @@ def _get_document_sync(
         if document is None:
             raise DocumentNotFoundError("Document not found.")
 
-        return _to_info(document)
+        return document_info_from_record(document)
 
 
 async def list_agent_documents(
@@ -127,6 +125,7 @@ async def get_agent_document(
 def _record_download_audit_sync(
     user_id: uuid.UUID,
     document: DocumentInfo,
+    action: str = "kyc_document_downloaded",
 ) -> None:
     """Record a successful private KYC document retrieval."""
 
@@ -134,7 +133,7 @@ def _record_download_audit_sync(
         audit_log = AuditLog(
             agent_id=document.agent_id,
             actor_user_id=user_id,
-            action="kyc_document_downloaded",
+            action=action,
             details={
                 "document_id": str(document.id),
                 "document_type": document.document_type,
@@ -163,7 +162,18 @@ async def download_agent_document(
         document_id=document_id,
     )
 
-    # 2. Verify the configured Storage bucket.
+    return document, await retrieve_private_document(user_id, document, storage)
+
+
+async def retrieve_private_document(
+    user_id: uuid.UUID,
+    document: DocumentInfo,
+    storage: SupabaseStorageService,
+    *,
+    audit_action: str = "kyc_document_downloaded",
+) -> bytes:
+    """Read an authorized private document and audit access."""
+    # Verify the configured Storage bucket.
     if document.storage_bucket != storage.bucket:
         raise DocumentRetrievalError(
             "Document storage configuration mismatch."
@@ -185,12 +195,12 @@ async def download_agent_document(
             _record_download_audit_sync,
             user_id,
             document,
+            audit_action,
         )
     except Exception as exc:
         raise DocumentRetrievalError(
             "Document access could not be audited."
         ) from exc
 
-    # 5. Return the document only after audit persistence.
-    return document, content
+    return content
 

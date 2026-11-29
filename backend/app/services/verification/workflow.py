@@ -85,6 +85,7 @@ def run_document_verification(
     reference = AgentIdentityReference(
         first_name=agent.first_name,
         last_name=agent.last_name,
+        date_of_birth=agent.date_of_birth.isoformat() if agent.date_of_birth else None,
     )
 
     # Run the verification pipeline.

@@ -84,6 +84,7 @@ def get_current_didit_kyc_status(
                 check_status=status.check_status,
                 provider_status=status.provider_status,
                 is_final=status.is_final,
+                can_resume=status.can_resume,
                 actions=status.actions,
                 synced_at=status.synced_at,
             )

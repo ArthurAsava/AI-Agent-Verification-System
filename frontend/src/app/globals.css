@@ -199,6 +199,20 @@ button {
   font-weight: inherit;
 }
 
+.auth-field__help {
+  display: inline-block;
+  width: fit-content;
+  margin-top: 0.55rem;
+  border-bottom: 1px solid currentColor;
+  color: var(--green-bright);
+  font-size: 0.78rem;
+  font-weight: 750;
+}
+
+.auth-field__help:hover {
+  color: var(--gold);
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -370,6 +384,8 @@ button {
   width: min(100%, 38rem);
   height: min(76vh, 47rem);
   min-height: 30rem;
+  /* Keep the passport frame clear of the hero status-divider below it. */
+  margin-bottom: 3.25rem;
   outline: none;
 }
 
@@ -1265,6 +1281,28 @@ button {
 
 .security-delete-form__actions .button + .button {
   margin-left: 0;
+}
+
+.admin-document-preview {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+}
+
+.admin-document-preview__image,
+.admin-document-preview__frame {
+  display: block;
+  width: 100%;
+  max-height: 42rem;
+  margin-top: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #0f0a16;
+  object-fit: contain;
+}
+
+.admin-document-preview__frame {
+  height: 42rem;
 }
 
 @media (max-width: 760px) {

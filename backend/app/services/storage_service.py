@@ -165,10 +165,15 @@ class SupabaseStorageService:
             path=path,
         )
 
-    async def download(self, path: str) -> bytes:
+    async def download(
+        self,
+        path: str,
+        *,
+        bucket: str | None = None,
+    ) -> bytes:
         """Download a private object through the backend."""
 
-        url = self._object_url(path)
+        url = self._object_url(path, bucket=bucket)
 
         try:
             async with httpx.AsyncClient(

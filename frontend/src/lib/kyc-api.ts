@@ -196,6 +196,7 @@ export interface DiditKycStatus {
   check_status: string;
   provider_status: string | null;
   is_final: boolean | null;
+  can_resume: boolean;
   actions: Record<string, string>;
   synced_at: string | null;
 }

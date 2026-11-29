@@ -5,6 +5,10 @@ import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import {
+  continueWithGoogle,
+  googleSignInErrorMessage,
+} from "@/lib/google-auth";
 import { loginErrorMessage } from "@/lib/auth-error-messages";
 import AuthFrame from "@/components/AuthFrame";
 
@@ -48,19 +52,11 @@ export default function LoginPage() {
     setGoogleLoading(true);
     setErrorMessage("");
 
-    const supabase = createClient();
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: new URL(
-          "/auth/confirm?next=/dashboard",
-          window.location.origin,
-        ).toString(),
-      },
-    });
-
-    if (error) {
-      setErrorMessage(error.message);
+    try {
+      await continueWithGoogle();
+    } catch (error) {
+      setErrorMessage(googleSignInErrorMessage(error));
+    } finally {
       setGoogleLoading(false);
     }
   }
@@ -108,6 +104,9 @@ export default function LoginPage() {
               {passwordVisible ? "Hide" : "Show"}
             </button>
           </div>
+          <Link className="auth-field__help" href="/password-reset">
+            Forgot password?
+          </Link>
         </div>
 
         <button

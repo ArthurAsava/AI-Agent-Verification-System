@@ -102,6 +102,12 @@ def save_document_analysis(
                 "document_type": result.document_type,
                 "analyzer_version": result.analyzer_version,
                 "warnings_count": len(result.warnings),
+                "matching": {
+                    field: status
+                    for field, status in result.extracted_fields.get("matching", {}).items()
+                    if field in {"name", "full_name", "document_number", "date_of_birth"}
+                    and status in ("match", "mismatch", "unknown")
+                },
                 "outcome": result.outcome.value,
             },
         )

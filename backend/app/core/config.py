@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     SUPABASE_URL: str | None = None
     SUPABASE_PUBLISHABLE_KEY: str | None = None
     SUPABASE_SECRET_KEY: str | None = None
+    USE_SUPABASE_DATA_API: bool = False
     DATABASE_URL: str | None = None
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None

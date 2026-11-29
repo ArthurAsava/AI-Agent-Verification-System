@@ -7,6 +7,9 @@ import type {
   BiometricReviewQueueResponse,
   AdminDashboardSummary,
   AdminAgentCategory,
+  AdminAgentIdentityReport,
+  AdminAgentRecord,
+  AdminDocument,
   AdminAgentListResponse,
   ReviewQueueResponse,
   ReviewerAccessEntry,
@@ -100,6 +103,7 @@ async function reviewerRequest<T>(
     );
   }
 
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -137,6 +141,26 @@ export function getAdminAgents(
 ): Promise<AdminAgentListResponse> {
   return reviewerRequest<AdminAgentListResponse>(
     `/admin/agents/${encodeURIComponent(category)}`,
+    { signal },
+  );
+}
+
+export function getAdminAgent(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AdminAgentRecord> {
+  return reviewerRequest<AdminAgentRecord>(
+    `/admin/agent-profiles/${encodeURIComponent(agentId)}`,
+    { signal },
+  );
+}
+
+export function getAdminAgentIdentityReport(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AdminAgentIdentityReport> {
+  return reviewerRequest<AdminAgentIdentityReport>(
+    `/admin/agent-profiles/${encodeURIComponent(agentId)}/identity-report`,
     { signal },
   );
 }
@@ -241,4 +265,31 @@ export async function downloadBiometricReviewDocument(
       response.headers.get("content-type") ??
       "application/octet-stream",
   };
+}
+
+function adminDocumentsPath(agentId: string) {
+  return `/admin/agent-profiles/${encodeURIComponent(agentId)}/documents`;
+}
+
+export function getAdminDocuments(agentId: string) {
+  return reviewerRequest<AdminDocument[]>(adminDocumentsPath(agentId));
+}
+
+export function compareAdminDocument(agentId: string, documentId: string) {
+  return reviewerRequest<void>(
+    `${adminDocumentsPath(agentId)}/${encodeURIComponent(documentId)}/compare`,
+    { method: "POST" },
+  );
+}
+
+export async function downloadAdminDocument(agentId: string, documentId: string) {
+  const token = await getAccessToken();
+  const response = await fetch(
+    `${API_URL}/verification${adminDocumentsPath(agentId)}/${encodeURIComponent(documentId)}/download`,
+    { cache: "no-store", headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    throw new ReviewerApiError("Unable to download this document.", response.status);
+  }
+  return response.blob();
 }

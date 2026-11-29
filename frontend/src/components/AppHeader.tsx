@@ -175,6 +175,7 @@ export default function AppHeader({
               </summary>
               <div className="profile-menu__panel">
                 <Link href="/dashboard">My dashboard</Link>
+                <Link href="/security">Security</Link>
                 {isAdmin && <Link href="/admin">Admin dashboard</Link>}
                 <button
                   type="button"
@@ -183,7 +184,6 @@ export default function AppHeader({
                 >
                   {signingOut ? "Signing out…" : "Sign out"}
                 </button>
-                <Link href="/security">Security</Link>
               </div>
             </details>
           </>

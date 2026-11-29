@@ -114,6 +114,7 @@ class DiditKycStatus:
     check_status: str
     provider_status: str | None
     is_final: bool | None
+    can_resume: bool
     actions: dict[str, str]
     synced_at: datetime | None
 
@@ -182,12 +183,53 @@ def _set_didit_result_data(
     check.result_data = result_data
 
 
+def _didit_session_is_final(didit_data: dict[str, Any]) -> bool:
+    """Whether Didit has reported a terminal result for this check."""
+
+    for field in ("kyc", "result"):
+        result = didit_data.get(field)
+        if isinstance(result, dict) and result.get("is_final") is True:
+            return True
+    return False
+
+
+def _resumable_didit_session(check: VerificationCheck) -> DiditSession | None:
+    """Return a user's own unfinished hosted session without exposing it in status APIs."""
+
+    didit_data = _didit_result_data(check)
+    session_id = didit_data.get("session_id")
+    verification_url = didit_data.get("verification_url")
+    check_status = (
+        check.status.value
+        if isinstance(check.status, CheckStatus)
+        else str(check.status)
+    )
+
+    if (
+        check_status == CheckStatus.NEEDS_REVIEW.value
+        and didit_data.get("submission_status") == "session_created"
+        and isinstance(session_id, str)
+        and session_id
+        and isinstance(verification_url, str)
+        and verification_url.startswith("https://")
+        and not _didit_session_is_final(didit_data)
+    ):
+        return DiditSession(
+            check_id=check.id,
+            session_id=session_id,
+            verification_url=verification_url,
+            status="resumed",
+        )
+
+    return None
+
+
 def _prepare_session(
     *,
     db: Session,
     user_id: uuid.UUID,
     biometric_consent: bool,
-) -> tuple[VerificationCheck, DiditConfig]:
+) -> tuple[VerificationCheck, DiditConfig] | DiditSession:
     if biometric_consent is not True:
         raise DiditConsentRequiredError(
             "Explicit consent is required before starting Didit verification."
@@ -229,6 +271,9 @@ def _prepare_session(
         .with_for_update()
     ).scalar_one_or_none()
     if existing is not None:
+        resumable_session = _resumable_didit_session(existing)
+        if resumable_session is not None:
+            return resumable_session
         raise DiditConflictError(
             "A Didit verification is already in progress or awaiting review."
         )
@@ -309,6 +354,7 @@ def _record_session_outcome(
     db: Session,
     check_id: uuid.UUID,
     session_id: str | None,
+    verification_url: str | None,
     success: bool,
 ) -> None:
     check = db.execute(
@@ -323,6 +369,8 @@ def _record_session_outcome(
     didit_data["submission_status"] = "session_created" if success else "failed"
     if success and session_id is not None:
         didit_data["session_id"] = session_id
+        if verification_url is not None:
+            didit_data["verification_url"] = verification_url
         didit_data["submitted_at"] = datetime.now(timezone.utc).isoformat()
         check.status = CheckStatus.NEEDS_REVIEW
     else:
@@ -353,11 +401,15 @@ async def start_didit_session(
 ) -> DiditSession:
     """Create a hosted Didit flow without sending local biometric media."""
 
-    check, config = _prepare_session(
+    prepared_session = _prepare_session(
         db=db,
         user_id=user_id,
         biometric_consent=biometric_consent,
     )
+    if isinstance(prepared_session, DiditSession):
+        return prepared_session
+
+    check, config = prepared_session
     try:
         session_id, verification_url = await _create_didit_session_request(
             config=config,
@@ -368,6 +420,7 @@ async def start_didit_session(
             db=db,
             check_id=check.id,
             session_id=None,
+            verification_url=None,
             success=False,
         )
         raise
@@ -376,6 +429,7 @@ async def start_didit_session(
         db=db,
         check_id=check.id,
         session_id=session_id,
+        verification_url=verification_url,
         success=True,
     )
     return DiditSession(
@@ -650,6 +704,7 @@ def get_didit_kyc_status(
                 else None
             )
         ),
+        can_resume=_resumable_didit_session(check) is not None,
         actions=actions,
         synced_at=_parse_synced_at(kyc.get("synced_at")),
     )

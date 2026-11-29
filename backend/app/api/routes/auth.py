@@ -1,9 +1,12 @@
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.auth import CurrentUser, get_current_user
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.reviewer_auth import has_active_administrator_access
 from app.core.security import SlidingWindowRateLimiter
@@ -29,6 +32,10 @@ from app.services.storage_service import (
     StorageConfigurationError,
     SupabaseStorageService,
     get_storage_service,
+)
+from app.services.supabase_data_service import (
+    SupabaseDataService,
+    SupabaseDataServiceError,
 )
 
 router = APIRouter(
@@ -57,6 +64,26 @@ def get_account_deletion_storage() -> SupabaseStorageService:
         ) from exc
 
 
+def get_administrator_capability(db: Session, user_id: UUID) -> bool:
+    """Read the server-managed administrator role for navigation purposes.
+
+    Local development may not be able to open a PostgreSQL socket to Supabase.
+    In that configuration, use the server-side Data API adapter rather than
+    making the account menu falsely appear to be a regular-user menu.
+    """
+
+    if not get_settings().USE_SUPABASE_DATA_API:
+        return has_active_administrator_access(db, user_id)
+
+    try:
+        return SupabaseDataService().has_active_administrator_access(user_id)
+    except SupabaseDataServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Administrator permissions are temporarily unavailable.",
+        ) from exc
+
+
 @router.get("/me")
 def get_authenticated_user(
     user: CurrentUser = Depends(get_current_user),
@@ -78,7 +105,7 @@ def get_authenticated_user_capabilities(
     """Return presentation capabilities derived from database roles only."""
 
     return AccountCapabilitiesResponse(
-        is_admin=has_active_administrator_access(db, user.id)
+        is_admin=get_administrator_capability(db, user.id)
     )
 
 
@@ -144,7 +171,7 @@ def get_account_deletion_eligibility(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Tell the UI whether a regular user may use self-service deletion."""
+    """Tell the UI whether the signed-in user may use self-service deletion."""
 
     return AccountDeletionEligibilityResponse(
         eligible=is_self_service_deletion_eligible(db, user.id)
@@ -163,7 +190,7 @@ async def delete_authenticated_user_account(
         get_account_deletion_storage
     ),
 ):
-    """Permanently delete only the authenticated regular user's account."""
+    """Permanently delete only the authenticated user's own account."""
 
     allowed, retry_after = account_deletion_password_limiter.allow(
         f"account-deletion:{user.id}"

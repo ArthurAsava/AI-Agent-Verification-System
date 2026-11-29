@@ -1,5 +1,6 @@
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 import uuid
 
 from fastapi.testclient import TestClient
@@ -89,7 +90,7 @@ def test_authenticated_identity():
         app.dependency_overrides.clear()
 
 
-def test_account_capabilities_use_the_server_managed_admin_role():
+def test_account_capabilities_use_the_server_managed_admin_role(monkeypatch):
     user_id = uuid.uuid4()
 
     class FakeResult:
@@ -105,6 +106,40 @@ def test_account_capabilities_use_the_server_managed_admin_role():
 
     app.dependency_overrides[get_current_user] = fake_user
     app.dependency_overrides[get_db] = lambda: FakeDb()
+    monkeypatch.setattr(
+        auth_routes,
+        "get_settings",
+        lambda: SimpleNamespace(USE_SUPABASE_DATA_API=False),
+    )
+
+    try:
+        response = client.get("/api/v1/auth/capabilities")
+
+        assert response.status_code == 200
+        assert response.json() == {"is_admin": True}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_account_capabilities_use_data_api_when_configured(monkeypatch):
+    user_id = uuid.uuid4()
+
+    class FakeDataApi:
+        def has_active_administrator_access(self, supplied_user_id):
+            assert supplied_user_id == user_id
+            return True
+
+    def fake_user():
+        return CurrentUser(id=user_id, email="admin@example.com")
+
+    app.dependency_overrides[get_current_user] = fake_user
+    app.dependency_overrides[get_db] = lambda: object()
+    monkeypatch.setattr(
+        auth_routes,
+        "get_settings",
+        lambda: SimpleNamespace(USE_SUPABASE_DATA_API=True),
+    )
+    monkeypatch.setattr(auth_routes, "SupabaseDataService", FakeDataApi)
 
     try:
         response = client.get("/api/v1/auth/capabilities")
